@@ -1,0 +1,134 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare config folder
+        run: |
+          mkdir -p Config
+          echo "// LLM engine disabled (default)" > Config/Llm.xcconfig
+
+      - name: Download Tesseract language data (Arabic + English)
+        run: |
+          set -e
+          mkdir -p tessdata
+          curl -L --fail -o tessdata/ara.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata
+          curl -L --fail -o tessdata/eng.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata
+          ls -la tessdata
+          test "$(stat -f%z tessdata/ara.traineddata)" -gt 500000
+          test "$(stat -f%z tessdata/eng.traineddata)" -gt 500000
+
+      - name: Build llama.cpp engine (CPU only, iOS 15)
+        id: llama
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          git clone --depth 1 --branch b6000 https://github.com/ggml-org/llama.cpp.git llama.cpp
+          cmake -S llama.cpp -B build-llama -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ARM_ARCH=armv8-a \
+            -DLLAMA_CURL=OFF -DLLAMA_BUILD_COMMON=OFF \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=OFF \
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF 2>&1 | tee llama-build.log
+          cmake --build build-llama --config Release -- -quiet 2>&1 | tee -a llama-build.log
+          mkdir -p llama-libs llama-include
+          find build-llama -name "*.a" -exec cp {} llama-libs/ \;
+          cp llama.cpp/include/llama.h llama-include/
+          cp llama.cpp/ggml/include/*.h llama-include/
+          printf 'module llama [system] {\n  header "llama.h"\n  export *\n}\n' > llama-include/module.modulemap
+          ls -la llama-libs llama-include
+
+      - name: Enable LLM engine in the project
+        if: steps.llama.outcome == 'success'
+        run: |
+          libs=""
+          for f in llama-libs/*.a; do n=$(basename "$f" .a); libs="$libs -l${n#lib}"; done
+          {
+            echo 'SWIFT_INCLUDE_PATHS = $(inherited) $(SRCROOT)/llama-include'
+            echo 'LIBRARY_SEARCH_PATHS = $(inherited) $(SRCROOT)/llama-libs'
+            echo "OTHER_LDFLAGS = \$(inherited) $libs -lc++"
+          } > Config/Llm.xcconfig
+          cat Config/Llm.xcconfig
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build app
+        id: build
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          xcodebuild \
+            -project BookSearch.xcodeproj \
+            -scheme BookSearch \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log | tail -n 60
+
+      - name: Fallback - rebuild without LLM engine
+        if: steps.build.outcome == 'failure'
+        run: |
+          set -eo pipefail
+          cp build.log build-with-llm-FAILED.log
+          echo "// LLM engine disabled (fallback)" > Config/Llm.xcconfig
+          rm -rf build
+          xcodegen generate
+          xcodebuild \
+            -project BookSearch.xcodeproj \
+            -scheme BookSearch \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log | tail -n 60
+
+      - name: Package IPA
+        run: |
+          set -e
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/BookSearch.app Payload/
+          zip -qry BookSearch.ipa Payload
+          if grep -q "llama-include" Config/Llm.xcconfig; then
+            echo "LLM engine: ENABLED" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "LLM engine: DISABLED (search-only build). Download the build-logs artifact and send it to Claude." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BookSearch-ipa
+          path: BookSearch.ipa
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            llama-build.log
+            build.log
+            build-with-llm-FAILED.log
+          if-no-files-found: ignore
