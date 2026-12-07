@@ -1,0 +1,40 @@
+name: BookSearch
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  SwiftyTesseract:
+    url: https://github.com/SwiftyTesseract/SwiftyTesseract.git
+    from: 4.0.0
+targets:
+  BookSearch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: tessdata
+        type: folder
+        optional: true
+    dependencies:
+      - package: SwiftyTesseract
+    configFiles:
+      Debug: Config/Llm.xcconfig
+      Release: Config/Llm.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.booksearch
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_BITCODE: NO
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: اسأل كتبي
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSCameraUsageDescription: يستخدم التطبيق الكاميرا لتصوير السؤال وقراءة نصه.
+        NSPhotoLibraryUsageDescription: يستخدم التطبيق الصور لقراءة نص السؤال منها.
