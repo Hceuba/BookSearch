@@ -12,7 +12,17 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: App
+      - BookSearchApp.swift
+      - Models.swift
+      - TextProcessing.swift
+      - SearchIndex.swift
+      - PDFImporter.swift
+      - BookStore.swift
+      - OCRService.swift
+      - LLMService.swift
+      - Pickers.swift
+      - SearchView.swift
+      - LibraryView.swift
       - path: tessdata
         type: folder
         optional: true
